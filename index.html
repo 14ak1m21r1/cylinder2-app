@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>円柱アプリ（iPad配布用）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+  <style>
+    html,body{height:100%;margin:0;background:#0f1116;font-family:system-ui,-apple-system,Segoe UI,Roboto,"Hiragino Kaku Gothic ProN","Noto Sans JP",Arial}
+    #wrap{position:fixed;inset:0;display:grid;grid-template-rows:1fr;touch-action:none}
+    #app{width:100%;height:100%}
+    .panel{
+      position:fixed;right:12px;top:12px;z-index:10;display:grid;gap:8px;
+      background:rgba(0,0,0,.55);color:#fff;padding:12px;border-radius:12px;backdrop-filter:blur(6px);
+      min-width:230px;font-size:13px
+    }
+    .row{display:grid;grid-template-columns:1fr 90px;gap:8px;align-items:center}
+    .row input[type="number"]{width:100%;padding:6px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:#111;color:#fff}
+    .row input[type="range"]{width:100%}
+    .btn{appearance:none;border:1px solid rgba(255,255,255,.25);color:#fff;background:rgba(255,255,255,.06);padding:8px 10px;border-radius:8px;cursor:pointer}
+    .btn:active{transform:translateY(1px)}
+    .subtle{font-size:12px;opacity:.8}
+    .hud{position:fixed;left:12px;bottom:12px;padding:8px 10px;border-radius:8px;background:rgba(0,0,0,.45);color:#fff;line-height:1.5;z-index:10}
+    .status{position:fixed;left:12px;top:12px;display:flex;gap:8px;z-index:10}
+    .pill{padding:6px 10px;border-radius:999px;font-size:12px;color:#fff}
+    .ok{background:#16c28a}.ng{background:#e74c3c}
+    @media (max-width: 480px){ .panel{min-width:unset;left:12px;right:12px} .row{grid-template-columns:1fr 80px} }
+  </style>
+  <!-- Three.js をローカルから読み込み（CDN不要） -->
+  <script src="./three.min.js"></script>
+</head>
+<body>
+  <div id="wrap"><div id="app"></div></div>
+
+  <div class="status" id="status"></div>
+
+  <div class="panel">
+    <div class="row"><label>半径 r</label><input id="radius" type="number" step="0.1" min="0.1" value="2"></div>
+    <div class="row"><label>高さ h</label><input id="height" type="number" step="0.1" min="0.1" value="4"></div>
+    <div class="row"><label>円周分割</label><input id="seg" type="number" step="1" min="12" value="64"></div>
+
+    <label><input id="slice" type="checkbox"> 半分に切る</label>
+    <div class="row"><label>左右オフセット</label><input id="offset" type="range" min="0" max="10" step="0.1" value="1.2"></div>
+
+    <label><input id="shownet" type="checkbox"> 展開図を表示</label>
+
+    <label><input id="autorot" type="checkbox" checked> 自動回転</label>
+    <label><input id="fps30" type="checkbox" checked> FPS上限 (30fps)</label>
+
+    <button id="dlSVG" class="btn">展開図SVGをダウンロード</button>
+    <button id="resetCam" class="btn">カメラをリセット</button>
+    <div class="subtle">ヒント：1本指ドラッグで回転／ピンチで拡大縮小（iPad）</div>
+  </div>
+
+  <div class="hud" id="readout">—</div>
+
+  <script>
+    const st = document.getElementById('status');
+    const pill=(label, ok)=>{const s=document.createElement('span'); s.className='pill '+(ok?'ok':'ng'); s.textContent=label+': '+(ok?'OK':'NG'); st.appendChild(s);};
+    function hasWebGL(){ try{ const c=document.createElement('canvas'); return !!(window.WebGLRenderingContext && (c.getContext('webgl')||c.getContext('experimental-webgl')));}catch(e){return false;} }
+    pill('WebGL', hasWebGL());
+    pill('THREE', !!window.THREE);
+
+    // iOSの高DPR対策
+    const isIOS=/iPad|iPhone|iPod/.test(navigator.userAgent);
+    const MAX_DPR=isIOS?1.5:Math.min(window.devicePixelRatio||1, 2);
+
+    const container=document.getElementById('app');
+    const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,powerPreference:'high-performance'});
+    renderer.setPixelRatio(MAX_DPR);
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    container.appendChild(renderer.domElement);
+
+    const scene=new THREE.Scene();
+    scene.background=new THREE.Color(0x0f1116);
+
+    const camera=new THREE.PerspectiveCamera(50, container.clientWidth/container.clientHeight, 0.1, 2000);
+    let radius=14, theta=0.9, phi=0.8; // カメラ球面座標
+    function updateCamera(){
+      const x=radius*Math.sin(phi)*Math.cos(theta);
+      const z=radius*Math.sin(phi)*Math.sin(theta);
+      const y=radius*Math.cos(phi)*0.7;
+      camera.position.set(x,y,z);
+      camera.lookAt(0,2,0);
+    }
+    updateCamera();
+
+    scene.add(new THREE.AmbientLight(0xffffff,.65));
+    const dir=new THREE.DirectionalLight(0xffffff,1.0); dir.position.set(5,10,6); scene.add(dir);
+
+    const grid=new THREE.GridHelper(200,200,0x2a2f3a,0x1e2330); grid.position.y=0; scene.add(grid);
+    const floor=new THREE.Mesh(new THREE.PlaneGeometry(200,200), new THREE.ShadowMaterial({opacity:.22}));
+    floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; scene.add(floor);
+
+    const cylGroup=new THREE.Group(); const netGroup=new THREE.Group(); netGroup.visible=false;
+    scene.add(cylGroup, netGroup);
+
+    const radiusI = document.getElementById('radius');
+    const heightI = document.getElementById('height');
+    const segI    = document.getElementById('seg');
+    const sliceI  = document.getElementById('slice');
+    const offsetI = document.getElementById('offset');
+    const showNetI= document.getElementById('shownet');
+    const autorotI= document.getElementById('autorot');
+    const fps30I  = document.getElementById('fps30');
+    const readout = document.getElementById('readout');
+
+    const state = {
+      r: parseFloat(radiusI.value),
+      h: parseFloat(heightI.value),
+      seg: parseInt(segI.value,10),
+      slice: sliceI.checked,
+      offset: parseFloat(offsetI.value),
+    };
+
+    let meshes = { whole:null, halfL:null, halfR:null };
+
+    function rebuild3D(){
+      cylGroup.clear();
+      const r=state.r, h=state.h, seg=state.seg;
+
+      if(!state.slice){
+        const geo=new THREE.CylinderGeometry(r,r,h,seg,1,false);
+        const mat=new THREE.MeshStandardMaterial({color:0x8ab4f8, metalness:.2, roughness:.4});
+        meshes.whole=new THREE.Mesh(geo,mat);
+        const wire=new THREE.Mesh(geo.clone(), new THREE.MeshBasicMaterial({color:0xffffff, wireframe:true, transparent:true, opacity:.25}));
+        cylGroup.add(meshes.whole, wire);
+      }else{
+        const halfSeg=Math.max(12, Math.floor(seg/2));
+        const geoL=new THREE.CylinderGeometry(r,r,h,halfSeg,1,false, Math.PI/2, Math.PI);
+        const geoR=new THREE.CylinderGeometry(r,r,h,halfSeg,1,false, -Math.PI/2, Math.PI);
+        const mat=new THREE.MeshStandardMaterial({color:0x8ab4f8, metalness:.2, roughness:.4});
+        meshes.halfL=new THREE.Mesh(geoL, mat.clone());
+        meshes.halfR=new THREE.Mesh(geoR, mat.clone());
+        meshes.halfL.position.x = -state.offset;
+        meshes.halfR.position.x =  state.offset;
+        cylGroup.add(meshes.halfL, meshes.halfR);
+      }
+      updateHUD();
+    }
+
+    function rebuildNet(){
+      netGroup.clear();
+      const r=state.r, h=state.h, circ=2*Math.PI*r;
+
+      const plane=new THREE.Mesh(
+        new THREE.PlaneGeometry(circ, h, 2, 2),
+        new THREE.MeshBasicMaterial({ color:0x00e5a8, transparent:true, opacity:.18, side:THREE.DoubleSide })
+      );
+      const edges=new THREE.LineSegments(new THREE.EdgesGeometry(plane.geometry), new THREE.LineBasicMaterial({color:0x00e5a8}));
+
+      const top=new THREE.Mesh(new THREE.CircleGeometry(r, Math.max(32, state.seg)), new THREE.MeshBasicMaterial({color:0xffcc66, transparent:true, opacity:.18, side:THREE.DoubleSide}));
+      const bot=top.clone();
+      const gap=Math.max(r*0.25, .25);
+      top.position.set(-circ/2 + r + gap,  h/2 + r + gap, 0);
+      bot.position.set( circ/2 - r - gap, -h/2 - r - gap, 0);
+
+      netGroup.position.set(0,2,0);
+      netGroup.add(plane, edges, top, bot);
+    }
+
+    function updateHUD(){
+      const r=state.r, h=state.h;
+      const base=Math.PI*r*r, volume=base*h, circ=2*Math.PI*r;
+      const fmt=(x)=>(Math.abs(x)>=10000||Math.abs(x)<0.001)?x.toExponential(3):x.toFixed(3);
+      readout.innerHTML =
+        `<div><b>半径 r</b> = ${fmt(r)}</div>`+
+        `<div><b>高さ h</b> = ${fmt(h)}</div>`+
+        `<div><b>円周 2πr</b> = ${fmt(circ)}</div>`+
+        `<div><b>底面積 πr²</b> = ${fmt(base)}</div>`+
+        `<div><b>体積 πr²h</b> = ${fmt(volume)}</div>`;
+    }
+
+    // SVGダウンロード（iPadはファイルAppへ保存可能）
+    document.getElementById('dlSVG').addEventListener('click', ()=>{
+      const r=state.r, h=state.h, circ=2*Math.PI*r;
+      const pad=Math.max(r*0.3,8);
+      const W=circ + 2*(r+pad) + pad;
+      const H=h + 2*(r+pad) + pad;
+      const rectX=(W - circ)/2, rectY=(H - h)/2;
+      const gap=Math.max(r*0.25, 6);
+      const topCX = rectX + r + gap, topCY = rectY - r - gap;
+      const botCX = rectX + circ - r - gap, botCY = rectY + h + r + gap;
+      const svg = `
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <style>
+    .e1{fill:rgba(22,194,138,0.15);stroke:#16c28a;stroke-width:1}
+    .e2{fill:rgba(255,204,102,0.15);stroke:#ffcc66;stroke-width:1}
+    .t{font-family:ui-sans-serif,system-ui,Arial;font-size:12px;fill:#333}
+    .l{stroke:#16c28a;stroke-width:1}
+  </style>
+  <rect x="${rectX}" y="${rectY}" width="${circ}" height="${h}" class="e1"/>
+  <circle cx="${topCX}" cy="${topCY}" r="${r}" class="e2"/>
+  <circle cx="${botCX}" cy="${botCY}" r="${r}" class="e2"/>
+  <line x1="${rectX}" y1="${rectY + 20 + h}" x2="${rectX + circ}" y2="${rectY + 20 + h}" class="l"/>
+  <text x="${rectX + circ/2}" y="${rectY + 36 + h}" text-anchor="middle" class="t">2πr = ${circ.toFixed(3)}</text>
+  <line x1="${rectX - 20}" y1="${rectY}" x2="${rectX - 20}" y2="${rectY + h}" class="l"/>
+  <text x="${rectX - 24}" y="${rectY + h/2}" text-anchor="end" dominant-baseline="middle" class="t">h = ${h.toFixed(3)}</text>
+</svg>`;
+      const blob=new Blob([svg],{type:"image/svg+xml;charset=utf-8"});
+      const url=URL.createObjectURL(blob);
+      const a=document.createElement('a'); a.href=url; a.download=`cylinder_net_r${r}_h${h}.svg`; a.click();
+      setTimeout(()=>URL.revokeObjectURL(url), 500);
+    });
+
+    // 入力反映
+    function sync(){
+      state.r = Math.max(0.1, parseFloat(radiusI.value)||2);
+      state.h = Math.max(0.1, parseFloat(heightI.value)||4);
+      state.seg = Math.max(12, parseInt(segI.value,10)||64);
+      state.slice = sliceI.checked;
+      state.offset = parseFloat(offsetI.value)||1.2;
+      rebuild3D(); rebuildNet();
+      netGroup.visible = showNetI.checked;
+      cylGroup.visible = !showNetI.checked;
+    }
+    [radiusI,heightI,segI,sliceI,offsetI,showNetI].forEach(el=>el.addEventListener('input', sync));
+
+    // カメラ操作（ドラッグ＆ピンチ）
+    let dragging=false, lastX=0, lastY=0, lastDist=null;
+    const canvas=renderer.domElement;
+
+    function onPointerDown(e){ dragging=true; lastX=e.clientX; lastY=e.clientY; canvas.setPointerCapture?.(e.pointerId); }
+    function onPointerUp(e){ dragging=false; lastDist=null; canvas.releasePointerCapture?.(e.pointerId); }
+    function onPointerMove(e){
+      if(!dragging) return;
+      const dx=(e.clientX-lastX)/200, dy=(e.clientY-lastY)/200;
+      theta += dx; phi = Math.min(Math.max(0.2, phi+dy), 2.6);
+      lastX=e.clientX; lastY=e.clientY; updateCamera();
+    }
+    function getTouchDist(t){ const dx=t[0].clientX - t[1].clientX, dy=t[0].clientY - t[1].clientY; return Math.hypot(dx,dy); }
+    canvas.addEventListener('touchmove', (e)=>{
+      if(e.touches.length===2){
+        e.preventDefault();
+        const d=getTouchDist(e.touches);
+        if(lastDist!=null){ const delta=(d-lastDist)/120; radius = Math.min(Math.max(6, radius - delta), 30); updateCamera(); }
+        lastDist=d;
+      }
+    }, {passive:false});
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointermove', onPointerMove);
+
+    // リサイズ
+    function resize(){
+      const w=container.clientWidth, h=container.clientHeight;
+      renderer.setPixelRatio(MAX_DPR);
+      renderer.setSize(w,h,false);
+      camera.aspect = w/h; camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', resize);
+    window.addEventListener('orientationchange', ()=> setTimeout(resize, 100));
+
+    // 初期ビルド
+    rebuild3D(); rebuildNet(); sync();
+
+    // 省電力（30fps上限）
+    let running=true; document.addEventListener('visibilitychange', ()=>{ running = document.visibilityState==='visible'; });
+    let last=0; function animate(now){
+      if(!running){ requestAnimationFrame(animate); return; }
+      const limit = document.getElementById('fps30').checked ? (1000/30) : 0;
+      if(limit && now-last < limit){ requestAnimationFrame(animate); return; }
+      last=now;
+      if(document.getElementById('autorot').checked && !dragging){ theta += 0.002 * (document.getElementById('fps30').checked ? 2 : 1); updateCamera(); }
+      renderer.render(scene,camera);
+      requestAnimationFrame(animate);
+    }
+    requestAnimationFrame(animate);
+
+    document.getElementById('resetCam').addEventListener('click', ()=>{ radius=14; theta=0.9; phi=0.8; updateCamera(); });
+  </script>
+</body>
+</html>
